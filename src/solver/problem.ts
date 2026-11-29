@@ -7,7 +7,7 @@ import type { Extractor, GameData, Item, NodePurity } from '../gamedata/types';
 import type { NodeResolution } from '../gamedata/node-catalog';
 import type { SaveSummary } from '../save/summary-types';
 import type {
-  NodeGroup, PlanningProblem, ProblemBuilding, ProblemExtractor, ProblemItem, ProblemRecipe, UnavailableRecipe, WellGroup,
+  NodeGroup, PlanningProblem, ProblemBuilding, ProblemExtractor, ProblemGenerator, ProblemItem, ProblemRecipe, UnavailableRecipe, WellGroup,
 } from './types';
 
 const WATER = 'Desc_Water_C';
@@ -118,6 +118,35 @@ export function buildPlanningProblem(gd: GameData, summary: SaveSummary, nodes: 
     return t ? { id: t.className, ratePerMin: t.ratePerMin } : null;
   };
   const transport = { belt: fastest('belt'), pipe: fastest('pipe') };
+  // Corridor tiers: one entry per distinct rate (the "no indicator" pipe variants duplicate a tier).
+  const transportTiers: NonNullable<PlanningProblem['transportTiers']> = [];
+  for (const t of [...gd.transports.values()]
+    .filter((x) => (x.kind === 'belt' || x.kind === 'pipe') && unlockedBuildables.has(x.className))
+    .sort((a, b) => a.ratePerMin - b.ratePerMin || Number(/NoIndicator/.test(a.className)) - Number(/NoIndicator/.test(b.className)) || a.className.localeCompare(b.className))) {
+    if (transportTiers.some((x) => x.kind === t.kind && x.ratePerMin === t.ratePerMin)) continue;
+    transportTiers.push({ id: t.className, kind: t.kind as 'belt' | 'pipe', ratePerMin: t.ratePerMin });
+  }
+
+  // Generators (fuel and nuclear; geothermal needs geysers and is not a fuel-bound source)
+  const generators: ProblemGenerator[] = [];
+  for (const g of [...gd.generators.values()].sort((a, b) => a.className.localeCompare(b.className))) {
+    if (g.kind === 'geothermal' || !unlockedBuildables.has(g.className) || g.powerMW <= 0) continue;
+    const fuels: ProblemGenerator['fuels'] = [];
+    for (const f of g.fuels) {
+      const item = gd.items.get(f.item);
+      if (!item || item.energyMJ <= 0) continue;
+      const fluid = item.form === 'liquid' || item.form === 'gas';
+      const energyPerUnit = fluid ? item.energyMJ * 1000 : item.energyMJ;
+      const fuelPerMin = (g.powerMW * 60) / energyPerUnit;
+      fuels.push({
+        item: f.item,
+        fuelPerMin,
+        supplemental: f.supplemental && g.supplementalToPowerRatio > 0 ? { item: f.supplemental, perMin: (g.powerMW * g.supplementalToPowerRatio * 60) / 1000 } : null,
+        byproduct: f.byproduct && f.byproductAmount > 0 ? { item: f.byproduct, perMin: fuelPerMin * f.byproductAmount } : null,
+      });
+    }
+    if (fuels.length) generators.push({ id: g.className, powerMW: g.powerMW, fuels });
+  }
   if (!transport.belt) warnings.push('No conveyor belt is unlocked, so building inputs/outputs are not capped by belt speed.');
   if (!transport.pipe && recipes.some((r) => [...r.ingredients, ...r.products].some((a) => items[a.item]?.fluid))) {
     warnings.push('No pipeline is unlocked, so fluid inputs/outputs are not capped by pipe speed.');
@@ -164,6 +193,8 @@ export function buildPlanningProblem(gd: GameData, summary: SaveSummary, nodes: 
     wellGroups,
     unlimitedResources,
     transport,
+    transportTiers,
+    generators,
     overclock: { unlocked: summary.progression.overclockUnlocked, perShard: gd.shards.overclockPerShard, maxShards: gd.constants.powerShardSlots.value },
     productionBoost: { unlocked: summary.progression.productionBoostUnlocked },
     purityMultiplier: purity,

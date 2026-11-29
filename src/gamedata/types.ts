@@ -76,6 +76,19 @@ export interface WellPressurizer {
   canOverclock: boolean;
 }
 
+/** A power generator (FGBuildableGenerator*). Fuel rates are derived from item energy values. */
+export interface Generator {
+  className: string;
+  kind: 'fuel' | 'nuclear' | 'geothermal';
+  /** Rated output at 100% clock, MW (geothermal: the average of its variable output on a normal geyser). */
+  powerMW: number;
+  canOverclock: boolean;
+  /** Fuels it burns. Empty for geothermal. */
+  fuels: { item: string; supplemental: string | null; byproduct: string | null; byproductAmount: number }[];
+  /** Supplemental resource (water) per MW: m³/min = MW × ratio × 60 / 1000. */
+  supplementalToPowerRatio: number;
+}
+
 export interface Transport {
   className: string;
   kind: 'belt' | 'lift' | 'pipe';
@@ -118,11 +131,12 @@ export interface GameData {
   buildings: Map<string, ProductionBuilding>;
   extractors: Map<string, Extractor>;
   pressurizers: Map<string, WellPressurizer>;
+  generators: Map<string, Generator>;
   transports: Map<string, Transport>;
   schematics: Map<string, Schematic>;
   /**
    * Build-gun recipes that place a modeled buildable (production building, extractor,
-   * pressurizer, belt/lift/pipe): recipe ClassName -> buildable ClassNames. A buildable
+   * pressurizer, generator, belt/lift/pipe): recipe ClassName -> buildable ClassNames. A buildable
    * is unlocked when one of its build recipes is in the save's unlocked-recipe list.
    */
   buildRecipes: Map<string, string[]>;

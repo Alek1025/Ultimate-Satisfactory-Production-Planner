@@ -36,7 +36,7 @@ export function objectiveLevels(problem: PlanningProblem, req: EffectiveRequest)
             kind, sense: 'min', unit: 'fraction of targets unmet',
             vector: (m) => {
               const v = zeros(m);
-              for (const [item, col] of m.shortfallCol) v[col] = 1 / req.targets.get(item)!;
+              for (const col of m.shortfallCol.values()) v[col] = 1 / (m.cols[col] as { target: number }).target;
               return v;
             },
           });
@@ -46,7 +46,11 @@ export function objectiveLevels(problem: PlanningProblem, req: EffectiveRequest)
         for (const item of req.maximize) {
           levels.push({
             kind, item, sense: 'max', unit: 'per min',
-            vector: (m) => { const v = zeros(m); v[m.deliverCol.get(item)!] = 1; return v; },
+            vector: (m) => {
+              const v = zeros(m);
+              for (const g of m.goals) if (g.maximize && g.item === item) for (const c of m.deliverCols.get(g.key)!) v[c] = 1;
+              return v;
+            },
           });
         }
         break;
@@ -64,6 +68,14 @@ export function objectiveLevels(problem: PlanningProblem, req: EffectiveRequest)
           },
         });
         break;
+      case 'transport':
+        if (req.network) {
+          levels.push({
+            kind, sense: 'min', unit: 'corridor load per min',
+            vector: (m) => { const v = zeros(m); for (const f of m.flows) v[f] = 1; return v; },
+          });
+        }
+        break;
       case 'power':
         levels.push({
           kind, sense: 'min', unit: 'MW',
@@ -73,7 +85,12 @@ export function objectiveLevels(problem: PlanningProblem, req: EffectiveRequest)
       case 'buildings':
         levels.push({
           kind, sense: 'min', unit: 'buildings',
-          vector: (m) => { const v = zeros(m); for (const u of m.units) { const k = countedCol(m, u); v[k] = v[k]! + (m.cols[u] as UnitCol).buildingsPerUnit; } return v; },
+          vector: (m) => {
+            const v = zeros(m);
+            for (const u of m.units) { const k = countedCol(m, u); v[k] = v[k]! + (m.cols[u] as UnitCol).buildingsPerUnit; }
+            for (const g of m.gens) v[g] = 1;
+            return v;
+          },
         });
         break;
     }

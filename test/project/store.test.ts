@@ -179,6 +179,31 @@ describe('revisions, refs and forks', () => {
     expect(s.foldAll()).toEqual({ fork: expect.any(String), main: expect.any(String) });
     expect(reopen(s).head().ref).toBe('fork');
   });
+
+  it('forkRef copies the source ref pending edits, so both working plans start equal', () => {
+    const s = create();
+    s.journal({ kind: 'set', doc: 'charter', path: ['goals'], value: [1] });
+    s.journal({ kind: 'set', doc: 'network', path: ['sites'], value: [] });
+    s.forkRef('alt');
+    expect(s.pending('alt')).toHaveLength(2);
+    expect(s.pending('main')).toHaveLength(2);
+    const content = (ref: string) => { const w = s.working(ref); return { base: w.base, worldBase: w.worldBase, charter: w.charter, network: w.network }; };
+    expect(content('alt')).toEqual(content('main'));
+    // The copies are independent edits on the fork.
+    s.journal({ kind: 'set', doc: 'charter', path: ['goals'], value: [2] }, { ref: 'alt' });
+    expect(s.working('main').charter).toEqual({ goals: [1] });
+    expect(reopen(s).working('alt').charter).toEqual({ goals: [2] });
+  });
+
+  it('forkRef refuses an existing name and leaves nothing behind', () => {
+    const s = create();
+    s.journal({ kind: 'set', doc: 'charter', path: ['a'], value: 1 });
+    s.forkRef('alt');
+    expect(codeOf(() => s.forkRef('alt'))).toBe('REF_CONFLICT');
+    expect(codeOf(() => s.forkRef('x', 'missing'))).toBe('NOT_FOUND');
+    expect(s.listRefs().map((r) => r.name)).toEqual(['HEAD', 'alt', 'main']);
+    expect(s.journalEntries()).toHaveLength(2);
+  });
 });
 
 describe('journal and fold', () => {
@@ -334,6 +359,15 @@ describe('caches', () => {
     s.putVarianceReport(snap, rev, { deltas: [] });
     expect(s.getVarianceReport(snap, rev)?.value).toEqual({ deltas: [] });
     expect(s.counts().solve_results).toBe(1);
+  });
+
+  it('lists solve results newest first, with a limit', () => {
+    let t = Date.parse('2026-11-27T12:00:00.000Z');
+    const s = ProjectStore.create(path.join(dir, 'list.ussp'), { now: () => new Date((t += 1000)) });
+    open.push(s);
+    for (const c of ['a', 'b', 'c']) s.putSolveResult(c.repeat(64), { n: c }, 'v');
+    expect(s.listSolveResults().map((r) => r.value)).toEqual([{ n: 'c' }, { n: 'b' }, { n: 'a' }]);
+    expect(s.listSolveResults(1)).toEqual([{ fingerprint: 'c'.repeat(64), value: { n: 'c' }, solverVersion: 'v', createdAt: expect.any(String) }]);
   });
 });
 

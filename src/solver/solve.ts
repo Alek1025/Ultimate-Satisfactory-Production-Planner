@@ -80,6 +80,11 @@ export async function solvePlan(
     assumptions.push(`Overclocking uses clock steps of 100% + ${problem.overclock.perShard * 100}% per Power Shard (max ${problem.overclock.maxShards} shards); in-between clocks need the same shards as the next step, so they never come out ahead.`);
   }
 
+  if (req.network?.circuits.some((c) => c.generators.length)) {
+    assumptions.push("Generators run at 100% clock; fuel per minute = rated MW x 60 / the fuel's energy value in Docs.json (fluids per m³), and supplemental water per minute = MW x the generator's supplemental ratio x 60 / 1000. A circuit balances the linear draw of its sites' buildings against its generators and external supply.");
+  }
+  if (req.network) assumptions.push('Each site is a black box: items move between sites only over corridors, and a node is worked by one site at a time.');
+
   const levels = objectiveLevels(problem, req);
   const progress: StageProgress = { done: 0, total: levels.length * (opts.integerPass === 'on' ? 2 : 1) };
   const ctx: Ctx = { problem, req, reach, label, provenance, assumptions, warnings, progress };
@@ -152,7 +157,7 @@ export async function solvePlan(
 
   // ---- Diagnosis
   const x = outcome.x!;
-  const shortfalls = shortfallsOf(model, req, x);
+  const shortfalls = shortfallsOf(model, x);
   const unreachableMax = req.maximize.filter((i) => !reach.reachable.has(i));
   let infeasibility: PlanResult['infeasibility'];
   if (shortfalls.length || unreachableMax.length) {
@@ -186,11 +191,10 @@ interface Ctx {
   progress: StageProgress;
 }
 
-function shortfallsOf(m: BuiltModel, req: EffectiveRequest, x: Float64Array) {
-  return [...m.shortfallCol].filter(([item, c]) => x[c]! > Math.max(1e-6, 1e-6 * req.targets.get(item)!)).map(([item, c]) => {
-    const target = req.targets.get(item)!;
-    return { item, target, achieved: target - x[c]! };
-  });
+function shortfallsOf(m: BuiltModel, x: Float64Array) {
+  return [...m.shortfallCol.values()].map((c) => ({ c, col: m.cols[c] as Extract<BuiltModel['cols'][number], { kind: 'shortfall' }> }))
+    .filter(({ c, col }) => x[c]! > Math.max(1e-6, 1e-6 * col.target))
+    .map(({ c, col }) => ({ item: col.item, ...(col.site !== null ? { site: col.site } : {}), target: col.target, achieved: col.target - x[c]! }));
 }
 
 /** Builds a PlanResult from a solution vector: a stage snapshot or the final answer. */
@@ -199,7 +203,7 @@ function assemble(
   proof: 'partial' | 'proven' | 'unproven', infeasibility?: PlanResult['infeasibility'], forceStatus?: 'unbounded',
 ): PlanResult {
   const { roundingViolations: _rv, ...parts } = extractResult(ctx.problem, ctx.req, m, x);
-  const short = shortfallsOf(m, ctx.req, x).length > 0;
+  const short = shortfallsOf(m, x).length > 0;
   const status: PlanResult['status'] = forceStatus ?? (short ? 'targets-not-met' : 'optimal');
   const base: Omit<PlanResult, 'explanation'> = {
     schemaVersion: 1, status, pass, provenOptimal: proof === 'proven',
