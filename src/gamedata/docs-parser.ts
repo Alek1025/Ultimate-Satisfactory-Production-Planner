@@ -7,7 +7,7 @@ import { decodeText } from '../util/text-decode';
 import { hash53 } from '../util/hash';
 import { classNameFromPath, parseClassList, parseItemAmounts, parseUEText, asArray } from './ue-text';
 import type {
-  Extractor, ExtractorKind, GameData, Item, ItemForm, Labels, ProductionBuilding, Recipe, Schematic,
+  Extractor, ExtractorKind, GameData, Generator, Item, ItemForm, Labels, ProductionBuilding, Recipe, Schematic,
   ShardFactors, Transport, WellPressurizer,
 } from './types';
 
@@ -173,6 +173,30 @@ export function parseGameData(groups: RawGroup[]): GameData {
     });
   }
 
+  // --- Generators
+  const generators = new Map<string, Generator>();
+  const generatorKinds: [string, Generator['kind']][] = [['FGBuildableGeneratorFuel', 'fuel'], ['FGBuildableGeneratorNuclear', 'nuclear'], ['FGBuildableGeneratorGeoThermal', 'geothermal']];
+  for (const [nc, kind] of generatorKinds) {
+    for (const c of classes(nc)) {
+      const rawFuels = Array.isArray(c['mFuel']) ? (c['mFuel'] as RawClass[]) : [];
+      const fuels = rawFuels.map((f) => ({
+        item: String(f['mFuelClass'] ?? ''),
+        supplemental: String(f['mSupplementalResourceClass'] ?? '') || null,
+        byproduct: String(f['mByproduct'] ?? '') || null,
+        byproductAmount: Number(f['mByproductAmount'] ?? 0) || 0,
+      })).filter((f) => f.item);
+      const variable = num(c, 'mVariablePowerProductionFactor');
+      generators.set(c.ClassName, {
+        className: c.ClassName,
+        kind,
+        powerMW: kind === 'geothermal' ? num(c, 'mVariablePowerProductionConstant') + variable / 2 : num(c, 'mPowerProduction'),
+        canOverclock: bool(c, 'mCanChangePotential'),
+        fuels: kind === 'geothermal' ? [] : fuels,
+        supplementalToPowerRatio: bool(c, 'mRequiresSupplementalResource') ? num(c, 'mSupplementalToPowerRatio') : 0,
+      });
+    }
+  }
+
   // --- Transport
   const transports = new Map<string, Transport>();
   for (const c of classes('FGBuildableConveyorBelt')) transports.set(c.ClassName, { className: c.ClassName, kind: 'belt', ratePerMin: num(c, 'mSpeed') * BELT_SPEED_TO_ITEMS_PER_MIN });
@@ -221,7 +245,7 @@ export function parseGameData(groups: RawGroup[]): GameData {
   // building's descriptor Desc_X_C and the buildable Build_X_C; match case-insensitively
   // (Docs spells some inconsistently, e.g. Desc_PipelinePumpMk2_C / Build_PipelinePumpMK2_C).
   const buildableByKey = new Map<string, string>();
-  for (const m of [buildings, extractors, pressurizers, transports]) {
+  for (const m of [buildings, extractors, pressurizers, generators, transports]) {
     for (const k of m.keys()) buildableByKey.set(k.replace(/^Build_/, '').toLowerCase(), k);
   }
   const buildRecipes = new Map<string, string[]>();
@@ -278,7 +302,7 @@ export function parseGameData(groups: RawGroup[]): GameData {
 
   if (recipes.size === 0 || buildings.size === 0) throw new GameDataError('No production recipes/buildings found; is this a Docs.json file?');
 
-  const model = { items, recipes, buildings, extractors, pressurizers, transports, schematics, buildRecipes, shards };
+  const model = { items, recipes, buildings, extractors, pressurizers, generators, transports, schematics, buildRecipes, shards };
   return {
     ...model,
     constants: {

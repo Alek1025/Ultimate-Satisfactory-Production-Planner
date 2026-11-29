@@ -49,11 +49,16 @@ export function describeLimit(problem: PlanningProblem, label: Label, l: LimitRe
     case 'raw-cap': return `your ${label(l.resource!)} cap of ${fmt(l.capacity)}${rateUnit(problem, l.resource!)}`;
     case 'somersloop-budget': return `the Somersloop budget (${fmt(l.used, 1)} of ${l.capacity})`;
     case 'shard-budget': return `the Power Shard budget (${fmt(l.used, 1)} of ${l.capacity})`;
+    case 'node': return `node ${l.id} (${label(l.resource!)}, ${l.purity})`;
+    case 'corridor-budget': return `the budget of corridor ${l.id} (${fmt(l.used, 1)} of ${fmt(l.capacity)}/min)`;
+    case 'corridor-cap': return `the hardware cap of corridor ${l.id} (${fmt(l.used, 1)} of ${fmt(l.capacity)}/min)`;
+    case 'circuit': return `circuit ${l.id} (generators plus ${fmt(l.capacity)} MW external supply)`;
+    case 'generator-count': return `the generator count at ${l.id.split('|')[0]} (${label(l.id.split('|')[1] ?? '')}, ${fmt(l.used, 1)} of ${l.capacity})`;
   }
 }
 
 const LEVEL_NAME: Record<string, string> = {
-  targets: 'meeting targets', maximize: 'maximizing', scarcity: 'scarce raw resources', power: 'power', buildings: 'building count',
+  targets: 'meeting targets', maximize: 'maximizing', scarcity: 'scarce raw resources', transport: 'corridor load', power: 'power', buildings: 'building count',
 };
 
 export function explain(problem: PlanningProblem, req: EffectiveRequest, r: Omit<PlanResult, 'explanation'>, label: Label): string[] {
@@ -102,6 +107,11 @@ export function explain(problem: PlanningProblem, req: EffectiveRequest, r: Omit
           case 'raw-cap': out.push(`  ${label(l.resource!)} cap: +${fmt(x.extraNeeded)}${rateUnit(problem, l.resource!)}.`); break;
           case 'nodes': out.push(`  ${l.purity} ${label(l.resource!)} nodes: ${fmt(x.extraNeeded, 1)} more than the ${l.capacity} usable, which is more than this map has with the current extractors and belts.`); break;
           case 'well': out.push(`  Resource Well ${l.id.replace(/^well:/, '')}: more output than it gives.`); break;
+          case 'node': out.push(`  Node ${l.id} (${label(l.resource!)}): more output than one extractor on it gives.`); break;
+          case 'corridor-budget': out.push(`  Corridor ${l.id} budget: +${fmt(x.extraNeeded)}/min.`); break;
+          case 'corridor-cap': out.push(`  Corridor ${l.id}: ${fmt(x.extraNeeded)}/min above its hardware cap of ${fmt(l.capacity)}/min.`); break;
+          case 'circuit': out.push(`  Circuit ${l.id}: ${fmt(x.extraNeeded, 1)} MW more than its generators and external supply give.`); break;
+          case 'generator-count': out.push(`  Generators at ${l.id.split('|')[0]}: ${fmt(x.extraNeeded, 1)} more than the ${l.capacity} allowed.`); break;
         }
       }
     }
@@ -115,7 +125,7 @@ export function explain(problem: PlanningProblem, req: EffectiveRequest, r: Omit
     out.push(`Raw resources: ${parts.join(', ')}.`);
     const full = new Map<string, { used: number; cap: number; purity: string; resource: string }>();
     for (const e of r.extraction) {
-      if (e.source !== 'node' || !e.groupId) continue;
+      if (e.source !== 'node' || !e.groupId || req.network) continue;
       const g = full.get(e.groupId) ?? { used: 0, cap: problem.nodeGroups.find((n) => n.id === e.groupId)!.nodeIds.filter((n) => !req.excluded.has(n)).length, purity: e.purity!, resource: e.resource };
       g.used += e.count;
       full.set(e.groupId, g);
@@ -158,10 +168,26 @@ export function explain(problem: PlanningProblem, req: EffectiveRequest, r: Omit
 
   // 7. Power, buildings, transport, byproducts
   if (r.buildingCount === 0) return out;
-  out.push(`Power: ${fmt(r.power.actualMW, 1)} MW at the clocks above (reported only, not a limit).`);
+  const net = r.network;
+  if (net) {
+    const offGrid = r.power.actualMW - net.circuits.reduce((s, c) => s + c.demandMW, 0);
+    out.push(`Power: ${fmt(r.power.actualMW, 1)} MW at the clocks above${net.circuits.length ? `; ${fmt(offGrid, 1)} MW of it at sites on no circuit (reported only, not a limit)` : ' (no circuits, so reported only, not a limit)'}.`);
+    for (const c of net.circuits) {
+      const gens = c.generators.map((g) => `${g.count} × ${label(g.generator)} on ${label(g.fuel)} at ${g.site} (${fmt(g.fuelPerMin)}${rateUnit(problem, g.fuel)})`).join(', ');
+      out.push(`  Circuit ${c.id}: draws ${fmt(c.linearDemandMW, 1)} MW (linear); generators give ${fmt(c.generatedMW, 1)} MW${c.externalMW ? ` plus ${fmt(c.externalMW, 1)} MW external` : ''}${gens ? `: ${gens}` : ''}.`);
+    }
+    for (const c of net.corridors) {
+      if (!c.flows.length) { out.push(`Corridor ${c.id}: no flow.`); continue; }
+      const lim = [c.budgetPerMin !== null ? `budget ${fmt(c.budgetPerMin)}` : '', c.capPerMin !== null ? `cap ${fmt(c.capPerMin)}` : ''].filter(Boolean).join(', ');
+      out.push(`Corridor ${c.id}: ${fmt(c.totalPerMin)}/min${lim ? ` of ${lim}` : ''}: ${c.flows.map((f) => `${amount(problem, label, f.item, f.ratePerMin)}${f.direction === 'reverse' ? ' (reverse)' : ''}`).join(', ')}.`);
+    }
+  } else {
+    out.push(`Power: ${fmt(r.power.actualMW, 1)} MW at the clocks above (reported only, not a limit).`);
+  }
   const byBuilding = new Map<string, number>();
   for (const b of r.buildings) byBuilding.set(b.building, (byBuilding.get(b.building) ?? 0) + b.count);
   for (const e of r.extraction) byBuilding.set(e.extractor, (byBuilding.get(e.extractor) ?? 0) + e.count);
+  for (const c of r.network?.circuits ?? []) for (const g of c.generators) byBuilding.set(g.generator, (byBuilding.get(g.generator) ?? 0) + g.count);
   const wellExtractors = r.extraction.reduce((s, e) => s + (e.satellites ?? 0), 0);
   if (wellExtractors && problem.wells) byBuilding.set(problem.wells.extractor.id, wellExtractors);
   out.push(`${r.buildingCount} buildings: ${[...byBuilding].sort((a, b) => b[1] - a[1]).map(([b, n]) => `${n} × ${label(b)}`).join(', ')}${r.pass === 'integer' ? '' : ' (fractional amounts rounded up)'}.`);

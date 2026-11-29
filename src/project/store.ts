@@ -534,6 +534,25 @@ export class ProjectStore {
   }
 
   /**
+   * Create a fork at `from`'s head and copy `from`'s pending edits onto it, in one transaction,
+   * so the fork's working plan equals `from`'s. `from` keeps its own pending edits.
+   */
+  forkRef(name: string, from: string = HEAD): void {
+    validateRefName(name);
+    this.tx(() => {
+      if (this.get('SELECT 1 FROM refs WHERE name = ?', name)) throw new ProjectError('REF_CONFLICT', `ref ${name} already exists`);
+      const source = this.resolveRefName(from);
+      const base = this.resolve(source);
+      this.run('INSERT INTO refs (name, revision) VALUES (?, ?)', name, base);
+      const rows = this.all('SELECT op FROM journal WHERE ref = ? AND folded_into IS NULL ORDER BY seq', source);
+      for (const r of rows) {
+        this.run('INSERT INTO journal (op_id, ref, base_revision, op, created_at) VALUES (?, ?, ?, ?, ?)', randomUUID(), name, base, str(r.op), this.stamp());
+      }
+    });
+    this.cache.delete(name);
+  }
+
+  /**
    * Move a ref. `expect` makes it a compare-and-swap. A ref with pending journal entries refuses to
    * move unless `discardPending` is set, because those edits were made against the old head.
    */
@@ -735,6 +754,13 @@ export class ProjectStore {
     const r = this.get('SELECT * FROM solve_results WHERE spec_fingerprint = ?', fingerprint);
     if (!r) return null;
     return { value: this.getBlob(str(r.result_blob)), solverVersion: str(r.solver_version), createdAt: str(r.created_at) };
+  }
+
+  /** Stored solve results, newest first (by `created_at`, then fingerprint). */
+  listSolveResults(limit = 50): (StoredResult & { fingerprint: string; solverVersion: string })[] {
+    return this.all('SELECT * FROM solve_results ORDER BY created_at DESC, spec_fingerprint LIMIT ?', Math.max(0, Math.floor(limit))).map((r) => ({
+      fingerprint: str(r.spec_fingerprint), value: this.getBlob(str(r.result_blob)), solverVersion: str(r.solver_version), createdAt: str(r.created_at),
+    }));
   }
 
   putVarianceReport(snapshot: string, revision: string, report: Json): void {

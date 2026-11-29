@@ -74,11 +74,11 @@ describe('game data model (en-US.json)', () => {
   it('parses without warnings', () => { expect(gd.warnings).toEqual([]); });
 
   it('has a stable content hash and the expected size', () => {
-    expect(gd.contentHash).toBe('0fe6f3df4c25e2');
+    expect(gd.contentHash).toBe('0f58925a898a11');
     expect({
       items: gd.items.size, recipes: gd.recipes.size, buildings: gd.buildings.size, extractors: gd.extractors.size,
-      pressurizers: gd.pressurizers.size, transports: gd.transports.size, schematics: gd.schematics.size,
-    }).toEqual({ items: 195, recipes: 317, buildings: 11, extractors: 6, pressurizers: 1, transports: 16, schematics: 574 });
+      pressurizers: gd.pressurizers.size, generators: gd.generators.size, transports: gd.transports.size, schematics: gd.schematics.size,
+    }).toEqual({ items: 195, recipes: 317, buildings: 11, extractors: 6, pressurizers: 1, generators: 5, transports: 16, schematics: 574 });
   });
 
   it('is identical for every language file; only labels differ', () => {
@@ -157,7 +157,7 @@ describe('game data model (en-US.json)', () => {
     expect(placed.has('Build_PipelineMK2_C')).toBe(true);
     expect(placed.has('Build_MinerMk1_C')).toBe(true);
     expect(placed.has('Build_ConveyorBeltMk6_C')).toBe(true);
-    for (const b of placed) expect(gd.buildings.has(b) || gd.extractors.has(b) || gd.pressurizers.has(b) || gd.transports.has(b)).toBe(true);
+    for (const b of placed) expect(gd.buildings.has(b) || gd.extractors.has(b) || gd.pressurizers.has(b) || gd.generators.has(b) || gd.transports.has(b)).toBe(true);
   });
 
   it('identifies schematic types and feature unlocks', () => {

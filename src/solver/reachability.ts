@@ -6,6 +6,7 @@
 import type { PlanningProblem } from './types';
 import type { EffectiveRequest } from './validate';
 import { extractorCanMine } from './problem';
+import { generatorItems } from './model';
 
 export interface Reachability {
   /** Raw resources with at least one usable source in this plan. */
@@ -21,8 +22,17 @@ export function analyzeReachability(problem: PlanningProblem, req: EffectiveRequ
   const rawReason = new Map<string, string>();
   const capZero = (r: string) => req.caps.get(r) === 0;
 
+  const net = req.network;
+  // A network plan only uses the nodes it lists (each with candidate sites).
+  const nodeGroups = net
+    ? net.nodes.filter((n) => n.kind === 'resource-node' && n.sites.length).map((n) => ({ resource: n.resource, nodeIds: [n.id] }))
+    : problem.nodeGroups;
+  const wellGroups = net
+    ? [...net.nodes.filter((n) => n.kind === 'well-satellite' && n.wellCore && n.sites.length)
+      .reduce((m, n) => m.set(n.wellCore!, { resource: n.resource, satellites: [...(m.get(n.wellCore!)?.satellites ?? []), { id: n.id }] }), new Map<string, { resource: string; satellites: { id: string }[] }>()).values()]
+    : problem.wellGroups;
   const nodeCount = new Map<string, { total: number; usable: number }>();
-  for (const g of problem.nodeGroups) {
+  for (const g of nodeGroups) {
     const c = nodeCount.get(g.resource) ?? { total: 0, usable: 0 };
     c.total += g.nodeIds.length;
     c.usable += g.nodeIds.filter((n) => !req.excluded.has(n)).length;
@@ -36,7 +46,7 @@ export function analyzeReachability(problem: PlanningProblem, req: EffectiveRequ
     else sourceable.add(r);
   }
   const wellCount = new Map<string, { total: number; usable: number }>();
-  for (const w of problem.wellGroups) {
+  for (const w of wellGroups) {
     const c = wellCount.get(w.resource) ?? { total: 0, usable: 0 };
     c.total += w.satellites.length;
     c.usable += w.satellites.filter((s) => !req.excluded.has(s.id)).length;
@@ -67,7 +77,7 @@ export function analyzeReachability(problem: PlanningProblem, req: EffectiveRequ
   const runnable = enabled.filter((r) => r.ingredients.every((a) => reachable.has(a.item)));
 
   // Backward closure from requested items.
-  const needed = new Set<string>([...req.targets.keys(), ...req.maximize]);
+  const needed = new Set<string>([...req.targets.keys(), ...req.maximize, ...[...generatorItems(problem, net)].filter((i) => reachable.has(i))]);
   const relevantRecipes = new Set<string>();
   changed = true;
   while (changed) {

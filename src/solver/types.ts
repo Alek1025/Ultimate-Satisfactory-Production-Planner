@@ -71,6 +71,21 @@ export interface WellGroup {
   satellites: { id: string; purity: NodePurity }[];
 }
 
+/**
+ * A power generator the save has unlocked, with per-fuel rates at 100% clock (network plans with
+ * circuits only). Rates come from Docs: fuel/min = MW x 60 / energy per unit.
+ */
+export interface ProblemGenerator {
+  id: string;
+  powerMW: number;
+  fuels: {
+    item: string;
+    fuelPerMin: number;
+    supplemental: { item: string; perMin: number } | null;
+    byproduct: { item: string; perMin: number } | null;
+  }[];
+}
+
 export interface UnavailableRecipe {
   id: string;
   building: string;
@@ -102,6 +117,10 @@ export interface PlanningProblem {
     belt: { id: string; ratePerMin: number } | null;
     pipe: { id: string; ratePerMin: number } | null;
   };
+  /** Every unlocked belt and pipe, slowest first (corridor tiers). Absent in problems built before M2. */
+  transportTiers?: { id: string; kind: 'belt' | 'pipe'; ratePerMin: number }[];
+  /** Unlocked fuel and nuclear generators (circuits). Absent in problems built before M2. */
+  generators?: ProblemGenerator[];
   overclock: { unlocked: boolean; perShard: number; maxShards: number };
   productionBoost: { unlocked: boolean };
   purityMultiplier: Record<NodePurity, number>;
@@ -124,15 +143,60 @@ export interface PlanningProblem {
  * in request order. New objectives (e.g. AWESOME Sink points) are added to
  * objectives.ts and to this union; nothing else needs to change.
  */
-export type ObjectiveKind = 'targets' | 'maximize' | 'scarcity' | 'power' | 'buildings';
+export type ObjectiveKind = 'targets' | 'maximize' | 'scarcity' | 'transport' | 'power' | 'buildings';
 
+/** The aggregate (M0) order. 'transport' only applies to network requests. */
 export const DEFAULT_OBJECTIVE_ORDER: readonly ObjectiveKind[] = ['targets', 'maximize', 'scarcity', 'power', 'buildings'];
+/** The order used for network requests when the request leaves a kind out. */
+export const NETWORK_OBJECTIVE_ORDER: readonly ObjectiveKind[] = ['targets', 'maximize', 'scarcity', 'transport', 'power', 'buildings'];
+
+/**
+ * Map-scale layout for one plan (M2). With it, every site has its own item balance; nodes are
+ * worked by one site at a time; corridors carry items between sites under a budget and a hardware
+ * cap; circuits must be fed by generators whose fuel reaches their site. Without it the plan is
+ * the M0 aggregate model.
+ */
+export interface NetworkSpec {
+  sites: {
+    id: string;
+    /** Null allows every runnable recipe. */
+    allowedRecipes: string[] | null;
+    deniedRecipes: string[];
+    water: boolean;
+  }[];
+  /** Extractable nodes the plan may use, with the sites that may work each one. */
+  nodes: {
+    id: string;
+    kind: 'resource-node' | 'well-satellite';
+    resource: string;
+    purity: NodePurity;
+    wellCore: string | null;
+    sites: string[];
+  }[];
+  corridors: {
+    id: string;
+    from: string;
+    to: string;
+    medium: 'belt' | 'pipe';
+    budgetPerMin: number | null;
+    capPerMin: number | null;
+    items: string[] | null;
+    bidirectional: boolean;
+  }[];
+  circuits: {
+    id: string;
+    sites: string[];
+    externalMW: number;
+    generators: { site: string; generator: string; fuel: string | null; minCount: number; maxCount: number | null }[];
+  }[];
+}
 
 export interface PlanRequest {
-  targets: { item: string; ratePerMin: number }[];
-  maximize: { item: string }[];
-  /** Free supplies of non-raw items ("I already produce 120 Iron Plate/min"). */
-  manualInputs: { item: string; ratePerMin: number }[];
+  /** `site` (network requests only): deliver at that site; absent delivers anywhere. */
+  targets: { item: string; ratePerMin: number; site?: string }[];
+  maximize: { item: string; site?: string }[];
+  /** Free supplies of non-raw items ("I already produce 120 Iron Plate/min"). Network requests need a `site`. */
+  manualInputs: { item: string; ratePerMin: number; site?: string }[];
   /** Node ids (resource nodes or well satellites) the plan may not use. */
   excludedNodes: string[];
   rawCaps: { item: string; maxPerMin: number }[];
@@ -140,6 +204,7 @@ export interface PlanRequest {
   disabledRecipes: string[];
   objectiveOrder: ObjectiveKind[];
   budgets: { somersloops: number; powerShards: number };
+  network?: NetworkSpec;
 }
 
 export interface SolveOptions {
@@ -173,8 +238,11 @@ export interface Variant {
 }
 
 export interface LimitRef {
-  kind: 'nodes' | 'well' | 'raw-cap' | 'somersloop-budget' | 'shard-budget';
-  /** NodeGroup id, WellGroup id, item id, or 'somersloops'/'powerShards'. */
+  kind: 'nodes' | 'node' | 'well' | 'raw-cap' | 'somersloop-budget' | 'shard-budget' | 'corridor-budget' | 'corridor-cap' | 'circuit' | 'generator-count';
+  /**
+   * NodeGroup id, node id ('node', network plans), WellGroup id, item id, 'somersloops'/'powerShards',
+   * corridor id, circuit id, or `<site>|<generator>|<fuel>`.
+   */
   id: string;
   resource?: string;
   purity?: NodePurity;
@@ -198,6 +266,8 @@ export interface LevelResult {
 }
 
 export interface BuildingLine {
+  /** Network plans: the site the buildings stand at. */
+  site?: string;
   recipe: string;
   building: string;
   variant: Variant;
@@ -215,6 +285,10 @@ export interface BuildingLine {
 }
 
 export interface ExtractionLine {
+  /** Network plans: the site that works it. */
+  site?: string;
+  /** Network plans: the node worked (resource nodes). */
+  nodeId?: string;
   source: 'node' | 'well' | 'water';
   resource: string;
   groupId?: string;
@@ -255,7 +329,8 @@ export interface BudgetUse {
 }
 
 export interface Infeasibility {
-  shortfalls: { item: string; target: number; achieved: number }[];
+  /** `site`: network goals delivered at one site. */
+  shortfalls: { item: string; site?: string; target: number; achieved: number }[];
   /** Items no unlocked recipe or extractor can make, with reasons. */
   unreachable: { item: string; reasons: string[] }[];
   /**
@@ -275,6 +350,59 @@ export interface Infeasibility {
 export interface StageProgress {
   done: number;
   total: number;
+}
+
+export interface GeneratorLine {
+  site: string;
+  circuit: string;
+  generator: string;
+  fuel: string;
+  /** Generator-equivalents at 100% (fractional in the LP pass). */
+  amount: number;
+  /** Generators to place. */
+  count: number;
+  clockEach: number;
+  powerMW: number;
+  fuelPerMin: number;
+  supplemental: { item: string; ratePerMin: number } | null;
+  byproduct: { item: string; ratePerMin: number } | null;
+}
+
+/** Network plans: per-site, per-corridor and per-circuit facts of the allocation. */
+export interface NetworkResult {
+  sites: {
+    id: string;
+    buildings: number;
+    powerMW: number;
+    /** Items arriving by corridor. */
+    imports: { item: string; ratePerMin: number }[];
+    /** Items leaving by corridor. */
+    exports: { item: string; ratePerMin: number }[];
+    delivered: { item: string; ratePerMin: number }[];
+    manualUsed: { item: string; ratePerMin: number }[];
+    surplus: { item: string; ratePerMin: number }[];
+  }[];
+  corridors: {
+    id: string;
+    flows: { item: string; ratePerMin: number; direction: 'forward' | 'reverse' }[];
+    totalPerMin: number;
+    budgetPerMin: number | null;
+    capPerMin: number | null;
+  }[];
+  circuits: {
+    id: string;
+    /** Draw of the buildings at its sites (whole buildings, real clocks). */
+    demandMW: number;
+    /** Linear draw the LP balanced against generation. */
+    linearDemandMW: number;
+    generatedMW: number;
+    externalMW: number;
+    generators: GeneratorLine[];
+  }[];
+  /** Nodes worked, by site. */
+  nodes: { id: string; site: string; resource: string; extractor: string; count: number; clockEach: number; ratePerMin: number }[];
+  /** Goal rows by scope (a site, or null for anywhere). */
+  goals: { item: string; site: string | null; target: number | null; delivered: number; shortfall: number }[];
 }
 
 export interface PlanResult {
@@ -300,6 +428,7 @@ export interface PlanResult {
   buildingCount: number;
   budgets: { somersloops: BudgetUse; powerShards: BudgetUse };
   resources: { resource: string; used: number; available: number | null; mapAvailability: number | null; mapShare: number | null }[];
+  network?: NetworkResult;
   infeasibility?: Infeasibility;
   explanation: string[];
   assumptions: string[];

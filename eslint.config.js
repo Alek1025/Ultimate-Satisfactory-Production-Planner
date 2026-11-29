@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 import globals from 'globals';
 
 export default tseslint.config(
-  { ignores: ['archive/**', 'fixtures/**', 'node_modules/**', 'dist/**', '.claude/**', 'docs/**'] },
+  { ignores: ['archive/**', 'fixtures/**', 'node_modules/**', 'dist/**', 'out/**', '.claude/**', 'docs/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -13,5 +13,6 @@ export default tseslint.config(
       'no-control-regex': 'off',
     },
   },
+  { files: ['desktop/**/*.{ts,tsx}'], languageOptions: { globals: globals.browser } },
   { files: ['test/**'], rules: { '@typescript-eslint/no-explicit-any': 'off' } },
 );
